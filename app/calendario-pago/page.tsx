@@ -111,6 +111,9 @@ export default function CalendarioPagoPage() {
   const [fEmpresa,      setFEmpresa]      = useState('')
 
   const hoy = new Date()
+  const [calAnio,  setCalAnio]  = useState(hoy.getFullYear())
+  const [calMes,   setCalMes]   = useState(hoy.getMonth())      // 0-11
+  const [diaSel,   setDiaSel]   = useState<string|null>(null)
   const [mesComp,  setMesComp]  = useState(hoy.getMonth()+1)
   const [anioComp, setAnioComp] = useState(hoy.getFullYear())
 
@@ -453,57 +456,161 @@ export default function CalendarioPagoPage() {
 
           {cargando && <div style={{ textAlign:'center', padding:'3rem', color:'#767676' }}>⏳ Cargando...</div>}
 
-          {/* Calendario */}
-          {!cargando && tab==='calendario' && (
-            <div style={{ background:'#161616', border:'1px solid rgba(255,255,255,0.08)', borderRadius:14, overflow:'hidden' }}>
-              {fechasOrdenadas.length===0 ? (
-                <div style={{ textAlign:'center', padding:'3rem', color:'#767676', fontSize:14 }}>
-                  📭 Sin documentos — importa el informe de estado de pagos para comenzar
-                </div>
-              ) : fechasOrdenadas.map((fecha, fi) => {
-                const items = porFecha[fecha]
-                const dias = diffDias(fecha)
-                const totalDia = items.reduce((a,p)=>a+p.saldo,0)
-                return (
-                  <div key={fecha} style={{ borderBottom:fi<fechasOrdenadas.length-1?'1px solid rgba(255,255,255,0.06)':'none' }}>
-                    <div style={{ background:'#1A1A1A', padding:'8px 16px', display:'flex', justifyContent:'space-between', alignItems:'center' }}>
-                      <div style={{ display:'flex', gap:8, alignItems:'center' }}>
-                        <span style={{ fontSize:13, fontWeight:600 }}>{fecha}</span>
-                        <span style={{ fontSize:11, color:dias<0?'#E24B4A':dias<=7?'#EF9F27':'#767676' }}>
-                          {dias<0 ? `vencido hace ${Math.abs(dias)} días` : dias===0 ? 'vence hoy' : `en ${dias} días`}
-                        </span>
-                      </div>
-                      {totalDia>0 && <span style={{ fontSize:12, fontWeight:600, color:'#B8912E' }}>{fmtCLP(totalDia)} por pagar</span>}
+          {/* Calendario mensual */}
+          {!cargando && tab==='calendario' && (() => {
+            const pad = (n:number) => String(n).padStart(2,'0')
+            const keyMesCal = `${calAnio}-${pad(calMes+1)}`
+            const hoyStr = `${hoy.getFullYear()}-${pad(hoy.getMonth()+1)}-${pad(hoy.getDate())}`
+            const primerDia = new Date(calAnio, calMes, 1)
+            const offset = (primerDia.getDay() + 6) % 7            // lunes = 0
+            const inicio = new Date(calAnio, calMes, 1 - offset)
+            const celdas = Array.from({ length: 42 }, (_, k) => {
+              const d = new Date(inicio.getFullYear(), inicio.getMonth(), inicio.getDate() + k)
+              return { fecha: `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`, dia: d.getDate(), delMes: d.getMonth()===calMes }
+            })
+            const semanas = celdas.slice(35).some(c=>c.delMes) ? 6 : 5
+            const ORDEN: Record<string,number> = { vencido:0, proximo:1, pendiente:2, pagado:3 }
+            const chipsDe = (fecha: string) => {
+              const g: Record<string,{ prov:string; monto:number; n:number; est:string }> = {}
+              ;(porFecha[fecha]||[]).forEach(p => {
+                const est = estadoPago(p)
+                const x = g[p.proveedor] ||= { prov:p.proveedor, monto:0, n:0, est }
+                x.monto += p.saldo>0 ? p.saldo : p.monto_total; x.n++
+                if (ORDEN[est] < ORDEN[x.est]) x.est = est
+              })
+              return Object.values(g).sort((a,b)=>ORDEN[a.est]-ORDEN[b.est] || b.monto-a.monto)
+            }
+            const fechasMes = fechasOrdenadas.filter(f => f.slice(0,7)===keyMesCal)
+            const porPagarMes = fechasMes.reduce((a,f)=>a+porFecha[f].reduce((b,p)=>b+p.saldo,0),0)
+            const pagadoMes   = fechasMes.reduce((a,f)=>a+porFecha[f].reduce((b,p)=>b+p.monto_pagado,0),0)
+            const cambiarMes = (delta:number) => {
+              const d = new Date(calAnio, calMes + delta, 1)
+              setCalAnio(d.getFullYear()); setCalMes(d.getMonth()); setDiaSel(null)
+            }
+            const irHoy = () => { setCalAnio(hoy.getFullYear()); setCalMes(hoy.getMonth()); setDiaSel(hoyStr) }
+            const fechasDetalle = diaSel ? (porFecha[diaSel] ? [diaSel] : []) : fechasMes
+            const navBtn: React.CSSProperties = { background:'#1E1E1E', border:'1px solid rgba(255,255,255,0.12)', color:'#F0EFEA', borderRadius:8, padding:'5px 12px', cursor:'pointer', fontSize:13 }
+            return (
+              <>
+                <div style={{ background:'#161616', border:'1px solid rgba(255,255,255,0.08)', borderRadius:14, padding:'18px 18px 0', marginBottom:16 }}>
+                  {/* Encabezado del mes */}
+                  <div style={{ display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginBottom:12 }}>
+                    <button onClick={()=>cambiarMes(-1)} style={navBtn} aria-label="Mes anterior">←</button>
+                    <div style={{ fontSize:22, fontWeight:700, minWidth:190, textAlign:'center' }}>{MESES_NOMBRE[calMes]} {calAnio}</div>
+                    <button onClick={()=>cambiarMes(1)} style={navBtn} aria-label="Mes siguiente">→</button>
+                    <button onClick={irHoy} style={navBtn}>Hoy</button>
+                    <div style={{ marginLeft:'auto', display:'flex', gap:16, fontSize:12, color:'#9A9A9A', flexWrap:'wrap' }}>
+                      <span>Por pagar en el mes: <strong style={{ color:'#B8912E' }}>{fmtCLP(porPagarMes)}</strong></span>
+                      <span>Pagado: <strong style={{ color:'#1D9E75' }}>{fmtCLP(pagadoMes)}</strong></span>
                     </div>
-                    {items.map(p => {
-                      const est = estadoPago(p)
-                      const info = ESTADO_INFO[est]
-                      return (
-                        <div key={p.id} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'10px 16px', borderTop:'1px solid rgba(255,255,255,0.04)' }}>
-                          <div style={{ display:'flex', alignItems:'center', gap:10 }}>
-                            <span style={{ width:8, height:8, borderRadius:'50%', background:empColor(p.empresa_id), flexShrink:0 }}/>
-                            <div>
-                              <div style={{ fontWeight:500, color:'#F0EFEA', fontSize:13 }}>{p.proveedor}</div>
-                              <div style={{ fontSize:11, color:'#767676' }}>{p.documento||'Documento'} {p.numero?`N° ${p.numero}`:''} {p.centro_costo?`· ${p.centro_costo}`:''}</div>
-                            </div>
-                          </div>
-                          <div style={{ display:'flex', alignItems:'center', gap:12 }}>
-                            <div style={{ textAlign:'right' }}>
-                              <div style={{ fontSize:13, fontWeight:600, color:'#F0EFEA' }}>{fmtCLP(p.monto_total)}</div>
-                              {p.saldo>0 && p.saldo<p.monto_total && <div style={{ fontSize:10, color:'#767676' }}>saldo {fmtCLP(p.saldo)}</div>}
-                            </div>
-                            <span style={{ fontSize:11, padding:'2px 8px', borderRadius:999, fontWeight:500, background:info.bg, color:info.color, whiteSpace:'nowrap' as const }}>{info.label}</span>
-                            {p.saldo>0 && <button onClick={()=>marcarPagado(p)} style={iconBtn} title="Marcar pagado">✔️</button>}
-                            <button onClick={()=>eliminar(p.id)} style={iconBtn} title="Eliminar">🗑️</button>
-                          </div>
-                        </div>
-                      )
-                    })}
                   </div>
-                )
-              })}
-            </div>
-          )}
+                  {/* Leyenda */}
+                  <div style={{ display:'flex', gap:16, flexWrap:'wrap', fontSize:12, color:'#C9C9C9', marginBottom:14 }}>
+                    {(['vencido','proximo','pendiente','pagado'] as const).map(k => (
+                      <span key={k} style={{ display:'flex', alignItems:'center', gap:6 }}>
+                        <span style={{ width:10, height:10, borderRadius:3, background:ESTADO_INFO[k].color }}/>
+                        {ESTADO_INFO[k].label.replace(/^[^A-Za-zÁÉÍÓÚáéíóú]+/,'')}
+                      </span>
+                    ))}
+                  </div>
+                  {/* Grilla */}
+                  <div style={{ overflowX:'auto', margin:'0 -18px' }}>
+                    <div style={{ minWidth:720, display:'grid', gridTemplateColumns:'repeat(7, minmax(0,1fr))', borderTop:'1px solid rgba(255,255,255,0.08)' }}>
+                      {['LUN','MAR','MIÉ','JUE','VIE','SÁB','DOM'].map(d => (
+                        <div key={d} style={{ background:'#1A1A1A', padding:'8px 10px', fontSize:11, fontWeight:600, letterSpacing:1, color:'#9A9A9A', borderRight:'1px solid rgba(255,255,255,0.06)', borderBottom:'1px solid rgba(255,255,255,0.08)' }}>{d}</div>
+                      ))}
+                      {celdas.slice(0, semanas*7).map((c, k) => {
+                        const chips = chipsDe(c.fecha)
+                        const esHoy = c.fecha===hoyStr
+                        const sel = c.fecha===diaSel
+                        const finde = k%7>=5
+                        return (
+                          <div key={c.fecha} onClick={()=>setDiaSel(sel ? null : c.fecha)}
+                            style={{ minHeight:108, padding:'6px 6px 8px', cursor:'pointer', borderRight:'1px solid rgba(255,255,255,0.06)', borderBottom:'1px solid rgba(255,255,255,0.06)',
+                              background: sel ? 'rgba(184,145,46,0.10)' : c.delMes ? '#161616' : '#121212', outline: sel ? '1px solid #B8912E' : 'none', outlineOffset:-1 }}>
+                            <div style={{ marginBottom:4 }}>
+                              <span style={{ display:'inline-block', minWidth:24, textAlign:'center', fontSize:12.5, fontWeight:600, padding:'1px 6px', borderRadius:999,
+                                background: esHoy ? '#B8912E' : 'transparent', color: esHoy ? '#111' : !c.delMes ? '#555' : finde ? '#E24B4A' : '#C9C9C9' }}>{c.dia}</span>
+                            </div>
+                            <div style={{ display:'flex', flexDirection:'column', gap:3, opacity: c.delMes ? 1 : 0.55 }}>
+                              {chips.slice(0,3).map(ch => (
+                                <div key={ch.prov} title={`${ch.prov} · ${ch.n} doc. · ${fmtCLP(ch.monto)}`}
+                                  style={{ display:'flex', alignItems:'flex-start', gap:5, background:'rgba(255,255,255,0.05)', borderRadius:6, padding:'3px 6px', fontSize:11, lineHeight:1.25 }}>
+                                  <span style={{ width:7, height:7, borderRadius:'50%', background:ESTADO_INFO[ch.est].color, flexShrink:0, marginTop:3 }}/>
+                                  <span style={{ minWidth:0 }}>
+                                    <span style={{ display:'block', color:'#E6E5E0', overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' as const }}>{ch.prov}</span>
+                                    <span style={{ color:'#9A9A9A' }}>{fmtCLP(ch.monto)}{ch.n>1?` · ${ch.n} doc.`:''}</span>
+                                  </span>
+                                </div>
+                              ))}
+                              {chips.length>3 && <div style={{ fontSize:10.5, color:'#9A9A9A', paddingLeft:4 }}>+{chips.length-3} proveedores más</div>}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Agenda del mes / detalle del día */}
+                <div style={{ background:'#161616', border:'1px solid rgba(255,255,255,0.08)', borderRadius:14, overflow:'hidden' }}>
+                  <div style={{ padding:'14px 16px', borderBottom:'1px solid rgba(255,255,255,0.08)', display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap' }}>
+                    <div>
+                      <div style={{ fontSize:15, fontWeight:600 }}>{diaSel ? `Pagos del ${diaSel.split('-').reverse().join('-')}` : `Agenda de ${MESES_NOMBRE[calMes].toLowerCase()}`}</div>
+                      <div style={{ fontSize:12, color:'#9A9A9A' }}>{diaSel ? 'Toca otro día del calendario o vuelve a la agenda del mes' : 'Toca un día del calendario para ver solo sus documentos'}</div>
+                    </div>
+                    {diaSel && <button onClick={()=>setDiaSel(null)} style={navBtn}>Ver todo el mes</button>}
+                  </div>
+                  {fechasDetalle.length===0 ? (
+                    <div style={{ textAlign:'center', padding:'2.5rem', color:'#767676', fontSize:14 }}>
+                      {pagos.length===0 ? '📭 Sin documentos — importa el informe de estado de pagos para comenzar' : diaSel ? '📭 No hay pagos este día' : '📭 No hay pagos este mes'}
+                    </div>
+                  ) : fechasDetalle.map((fecha, fi) => {
+                    const items = porFecha[fecha]
+                    const dias = diffDias(fecha)
+                    const totalDia = items.reduce((a,p)=>a+p.saldo,0)
+                    return (
+                      <div key={fecha} style={{ borderBottom:fi<fechasDetalle.length-1?'1px solid rgba(255,255,255,0.06)':'none' }}>
+                        <div style={{ background:'#1A1A1A', padding:'8px 16px', display:'flex', justifyContent:'space-between', alignItems:'center' }}>
+                          <div style={{ display:'flex', gap:8, alignItems:'center' }}>
+                            <span style={{ fontSize:13, fontWeight:600 }}>{fecha}</span>
+                            <span style={{ fontSize:11, color:dias<0?'#E24B4A':dias<=7?'#EF9F27':'#767676' }}>
+                              {dias<0 ? `vencido hace ${Math.abs(dias)} días` : dias===0 ? 'vence hoy' : `en ${dias} días`}
+                            </span>
+                          </div>
+                          {totalDia>0 && <span style={{ fontSize:12, fontWeight:600, color:'#B8912E' }}>{fmtCLP(totalDia)} por pagar</span>}
+                        </div>
+                        {items.map(p => {
+                          const est = estadoPago(p)
+                          const info = ESTADO_INFO[est]
+                          return (
+                            <div key={p.id} style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'10px 16px', borderTop:'1px solid rgba(255,255,255,0.04)', gap:8, flexWrap:'wrap' }}>
+                              <div style={{ display:'flex', alignItems:'center', gap:10 }}>
+                                <span style={{ width:8, height:8, borderRadius:'50%', background:empColor(p.empresa_id), flexShrink:0 }}/>
+                                <div>
+                                  <div style={{ fontWeight:500, color:'#F0EFEA', fontSize:13 }}>{p.proveedor}</div>
+                                  <div style={{ fontSize:11, color:'#767676' }}>{p.documento||'Documento'} {p.numero?`N° ${p.numero}`:''} {p.centro_costo?`· ${p.centro_costo}`:''}</div>
+                                </div>
+                              </div>
+                              <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+                                <div style={{ textAlign:'right' }}>
+                                  <div style={{ fontSize:13, fontWeight:600, color:'#F0EFEA' }}>{fmtCLP(p.monto_total)}</div>
+                                  {p.saldo>0 && p.saldo<p.monto_total && <div style={{ fontSize:10, color:'#767676' }}>saldo {fmtCLP(p.saldo)}</div>}
+                                </div>
+                                <span style={{ fontSize:11, padding:'2px 8px', borderRadius:999, fontWeight:500, background:info.bg, color:info.color, whiteSpace:'nowrap' as const }}>{info.label}</span>
+                                {p.saldo>0 && <button onClick={()=>marcarPagado(p)} style={iconBtn} title="Marcar pagado">✔️</button>}
+                                <button onClick={()=>eliminar(p.id)} style={iconBtn} title="Eliminar">🗑️</button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            )
+          })()}
 
           {/* Por proveedor */}
           {!cargando && tab==='proveedores' && (
