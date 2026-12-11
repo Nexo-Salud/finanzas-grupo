@@ -12,6 +12,7 @@ const supabase = createClient(
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
   { href:'/movimientos',  label:'Movimientos',  icon:'↕'  },
+  { href:'/flujo-caja',   label:'Flujo de caja', icon:'💧' },
   { href:'/caja',           label:'Caja',         icon:'💵' },
   { href:'/calendario-pago', label:'Calendario de pago', icon:'🗓️' },
   { href:'/presupuesto',  label:'Presupuesto',  icon:'🎯' },
@@ -40,6 +41,7 @@ const ROLES = {
 const MODULOS = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
   { href:'/movimientos',  label:'Movimientos',  icon:'↕'  },
+  { href:'/flujo-caja',   label:'Flujo de caja', icon:'💧' },
   { href:'/caja',         label:'Caja',         icon:'💵' },
   { href:'/calendario-pago', label:'Calendario de pago', icon:'🗓️' },
   { href:'/presupuesto',  label:'Presupuesto',  icon:'🎯' },

@@ -12,6 +12,7 @@ const supabase = createClient(
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦', active:true },
   { href:'/movimientos',  label:'Movimientos',  icon:'↕'  },
+  { href:'/flujo-caja',   label:'Flujo de caja', icon:'💧' },
   { href:'/caja',           label:'Caja',         icon:'💵' },
   { href:'/calendario-pago', label:'Calendario de pago', icon:'🗓️' },
   { href:'/presupuesto',  label:'Presupuesto',  icon:'🎯' },
@@ -527,6 +528,7 @@ export default function DashboardPage() {
             <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(100px,1fr))', gap:8 }}>
               {[
                 { href:'/movimientos',  icon:'↕',  label:'Movimientos'  },
+                { href:'/flujo-caja',   icon:'💧', label:'Flujo de caja' },
                 { href:'/caja',         icon:'💵', label:'Caja'         },
                 { href:'/calendario-pago', icon:'🗓️', label:'Calendario de pago' },
                 { href:'/tributario',   icon:'🧾', label:'Documentos'   },

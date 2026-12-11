@@ -7,6 +7,7 @@ const NAV = [
   { href: '/empresas',      icon: '🏢', label: 'Empresas' },
   { section: 'Fase 1' },
   { href: '/movimientos',   icon: '↕',  label: 'Movimientos' },
+  { href: '/flujo-caja',    icon: '💧', label: 'Flujo de caja' },
   { href: '/presupuesto',   icon: '🎯', label: 'Presupuesto' },
   { section: 'Fase 2' },
   { href: '/reportes',      icon: '📄', label: 'Reportes PDF' },

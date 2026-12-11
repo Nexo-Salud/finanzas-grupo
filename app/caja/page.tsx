@@ -12,6 +12,7 @@ const supabase = createClient(
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
   { href:'/movimientos',  label:'Movimientos',  icon:'↕'  },
+  { href:'/flujo-caja',   label:'Flujo de caja', icon:'💧' },
   { href:'/caja',         label:'Caja',         icon:'💵', active:true },
   { href:'/presupuesto',  label:'Presupuesto',  icon:'🎯' },
   { href:'/alertas',      label:'Alertas',      icon:'🔔' },

@@ -3,6 +3,8 @@ import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { createClient } from '@supabase/supabase-js'
 import { useRouter } from 'next/navigation'
+import * as XLSX from 'xlsx'
+import { esCartolaBanco, leerCartola, type MovCartola, type ResultadoCartola } from '@/lib/cartola'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
@@ -17,12 +19,13 @@ type Movimiento = {
 type Empresa = { id: string; nombre_corto: string; color: string }
 
 const CATEGORIAS_INGRESO = ['Ventas contado','Ventas crédito','Ventas débito','Transferencias recibidas','Otros ingresos']
-const CATEGORIAS_GASTO   = ['Proveedores','Remuneraciones','Leyes sociales','Arriendos pagados','Impuestos','Tarjeta de crédito','Préstamos','Boletas de honorarios','Asesoría contable','Mantención','Comisión TUU','Controlfarma software','Seguridad','Agua Antofagasta','Servicios básicos','Gastos generales']
+const CATEGORIAS_GASTO   = ['Proveedores','Remuneraciones','Leyes sociales','Arriendos pagados','Impuestos','Tarjeta de crédito','Préstamos','Boletas de honorarios','Asesoría contable','Mantención','Comisión TUU','Controlfarma software','Seguridad','Agua Antofagasta','Servicios básicos','Retiro socio','Gastos generales']
 const MESES_NOMBRE = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
 
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
   { href:'/movimientos',  label:'Movimientos',  icon:'↕',  active:true },
+  { href:'/flujo-caja',   label:'Flujo de caja', icon:'💧' },
   { href:'/caja',           label:'Caja',         icon:'💵' },
   { href:'/calendario-pago', label:'Calendario de pago', icon:'🗓️' },
   { href:'/presupuesto',  label:'Presupuesto',  icon:'🎯' },
@@ -84,6 +87,9 @@ export default function MovimientosPage() {
   const [importando,   setImportando]   = useState(false)
   const [importResult, setImportResult] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const [cartola,      setCartola]      = useState<ResultadoCartola|null>(null)
+  const [cartolaMatriz, setCartolaMatriz] = useState<any[][]|null>(null)
+  const [moverInicio,  setMoverInicio]  = useState(true)
 
   // Form
   const [fEmpresa, setFEmpresa] = useState('')
@@ -271,22 +277,68 @@ export default function MovimientosPage() {
   }
   function handleArchivo(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]; if (!file) return
+    setCsvError(''); setImportResult(''); setCsvPreview([]); setCartola(null); setCartolaMatriz(null)
     const reader = new FileReader()
-    reader.onload = ev => parsearCSV(ev.target?.result as string, fEmpresa)
-    reader.readAsText(file)
+    if (/\.xlsx?$/i.test(file.name)) {
+      reader.onload = ev => {
+        try {
+          const wb = XLSX.read(ev.target?.result as ArrayBuffer, { type:'array' })
+          const matriz: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:true })
+          if (!esCartolaBanco(matriz)) { setCsvError('Este Excel no parece la cartola del banco (no tiene las columnas MONTO, DESCRIPCIÓN MOVIMIENTO y CARGO/ABONO).'); return }
+          setCartolaMatriz(matriz)
+          setCartola(leerCartola(matriz, { moverPagosInicioMes: moverInicio }))
+        } catch (err: any) { setCsvError('No se pudo leer la cartola: ' + (err?.message || 'formato no reconocido')) }
+      }
+      reader.readAsArrayBuffer(file)
+    } else {
+      reader.onload = ev => parsearCSV(ev.target?.result as string, fEmpresa)
+      reader.readAsText(file)
+    }
+  }
+  function cambiarMoverInicio(v: boolean) {
+    setMoverInicio(v)
+    if (cartolaMatriz) setCartola(leerCartola(cartolaMatriz, { moverPagosInicioMes: v }))
+  }
+  function editarFilaCartola(i: number, cambios: Partial<MovCartola>) {
+    if (!cartola) return
+    setCartola({ ...cartola, movimientos: cartola.movimientos.map((m,k) => k===i ? { ...m, ...cambios } : m) })
+  }
+  // Quita filas que ya están en la base (misma referencia, o mismo tipo+fecha+monto+categoría)
+  async function filtrarDuplicados(filas: any[]) {
+    if (!filas.length) return { nuevas: filas, repetidas: 0 }
+    const fechas = filas.map(f=>f.fecha).sort()
+    const empIds = Array.from(new Set(filas.map(f=>f.empresa_id)))
+    const { data, error } = await supabase.from('movimientos').select('empresa_id,referencia,fecha,monto,tipo,categoria')
+      .in('empresa_id', empIds).gte('fecha', fechas[0]).lte('fecha', fechas[fechas.length-1]).limit(5000)
+    if (error) throw error
+    const refs = new Set((data||[]).filter(m=>m.referencia).map(m=>m.empresa_id+'|'+m.referencia))
+    const firmas = new Set((data||[]).map(m=>[m.empresa_id,m.tipo,m.fecha,Math.round(Number(m.monto)),m.categoria].join('|')))
+    const nuevas = filas.filter(f => !(f.referencia && refs.has(f.empresa_id+'|'+f.referencia)) && !firmas.has([f.empresa_id,f.tipo,f.fecha,Math.round(f.monto),f.categoria].join('|')))
+    return { nuevas, repetidas: filas.length - nuevas.length }
   }
   async function importarCSV() {
-    if (!csvPreview.length) return
+    const desdeCartola = !!cartola
+    const filas = desdeCartola
+      ? cartola!.movimientos.filter(m=>m.incluir).map(m => ({ empresa_id:fEmpresa, tipo:m.tipo, descripcion:m.descripcion, categoria:m.categoria, monto:m.monto, fecha:m.fecha, referencia:m.referencia, conciliado:false }))
+      : csvPreview
+    if (!filas.length) return
     setImportando(true)
     try {
-      for (let i=0; i<csvPreview.length; i+=50) {
-        const { error } = await supabase.from('movimientos').insert(csvPreview.slice(i,i+50))
+      const { nuevas, repetidas } = await filtrarDuplicados(filas)
+      for (let i=0; i<nuevas.length; i+=50) {
+        const { error } = await supabase.from('movimientos').insert(nuevas.slice(i,i+50))
         if (error) throw error
       }
-      setImportResult(`✅ ${csvPreview.length} movimientos importados`)
-      setCsvPreview([]); if (fileRef.current) fileRef.current.value=''
+      let extra = ''
+      if (desdeCartola && cartola!.saldos.length) {
+        const { error: eS } = await supabase.from('saldos_banco').upsert(cartola!.saldos.map(x=>({ empresa_id:fEmpresa, fecha:x.fecha, saldo:x.saldo, fuente:'cartola' })), { onConflict:'empresa_id,fecha' })
+        const ult = cartola!.saldos[cartola!.saldos.length-1]
+        extra = eS ? ' · ⚠️ No se guardó el saldo del banco (falta ejecutar el SQL del flujo de caja)' : ` · saldo del banco al ${ult.fecha}: ${fmtCLP(ult.saldo)}`
+      }
+      setImportResult(`✅ ${nuevas.length} movimientos importados${repetidas?` · ${repetidas} ya estaban cargados y se omitieron`:''}${extra}`)
+      setCsvPreview([]); setCartola(null); setCartolaMatriz(null); if (fileRef.current) fileRef.current.value=''
       await cargarDatos(empresasPermitidas)
-      setTimeout(()=>{ setShowImport(false); setImportResult('') },3000)
+      setTimeout(()=>{ setShowImport(false); setImportResult('') },6000)
     } catch(e: any) { setImportResult('❌ Error: '+e.message) }
     finally { setImportando(false) }
   }
@@ -387,7 +439,7 @@ export default function MovimientosPage() {
               <option value="all">{esAdmin?'Todas las empresas':'Mis empresas'}</option>
               {empresas.map(e=><option key={e.id} value={e.id}>{e.nombre_corto}</option>)}
             </select>
-            <button onClick={()=>{ setShowImport(!showImport); setShowForm(false) }} style={{ ...btnSec, width:'auto', padding:'7px 12px', fontSize:12 }}>📥 CSV</button>
+            <button onClick={()=>{ setShowImport(!showImport); setShowForm(false) }} style={{ ...btnSec, width:'auto', padding:'7px 12px', fontSize:12 }}>📥 Importar</button>
             <button onClick={()=>{ resetForm(); setShowForm(true); setShowImport(false) }} style={btnP}>+ Nuevo</button>
           </div>
         </div>
@@ -458,14 +510,14 @@ export default function MovimientosPage() {
           {showImport && (
             <div style={{ background:'#161616', border:'1px solid rgba(255,255,255,0.08)', borderRadius:14, padding:20, marginBottom:16 }}>
               <div style={{ display:'flex', justifyContent:'space-between', marginBottom:12 }}>
-                <div style={{ fontSize:14, fontWeight:600 }}>📥 Importar CSV</div>
+                <div style={{ fontSize:14, fontWeight:600 }}>📥 Importar cartola del banco o CSV</div>
                 <button onClick={()=>{ setShowImport(false); setCsvPreview([]) }} style={{ background:'transparent', border:'none', cursor:'pointer', fontSize:18, color:'#767676' }}>✕</button>
               </div>
               <div style={{ background:'rgba(184,145,46,0.16)', borderRadius:8, padding:'8px 12px', fontSize:12, color:'#B8912E', marginBottom:12 }}>
-                Columnas: <strong>tipo</strong> (ingreso/gasto), <strong>descripcion</strong>, <strong>monto</strong>, <strong>fecha</strong> (AAAA-MM-DD)
+                Sube la <strong>cartola del banco (.xlsx) tal como la descargas</strong>, o un CSV con columnas <strong>tipo</strong>, <strong>descripcion</strong>, <strong>monto</strong>, <strong>fecha</strong>. Lo que ya esté cargado se omite solo.
               </div>
               <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, marginBottom:12 }}>
-                <div><label style={lbl}>Empresa por defecto</label>
+                <div><label style={lbl}>Empresa</label>
                   <select value={fEmpresa} onChange={e=>setFEmpresa(e.target.value)} style={inp}>
                     {empresas.map(e=><option key={e.id} value={e.id}>{e.nombre_corto}</option>)}
                   </select>
@@ -474,9 +526,61 @@ export default function MovimientosPage() {
                   <button onClick={descargarPlantilla} style={{ ...btnSec, width:'100%' }}>⬇️ Descargar plantilla</button>
                 </div>
               </div>
-              <input ref={fileRef} type="file" accept=".csv" onChange={handleArchivo}
+              <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" onChange={handleArchivo}
                 style={{ display:'block', fontSize:13, padding:8, border:'1px dashed #4A4A4A', borderRadius:8, width:'100%', background:'#1A1A1A', cursor:'pointer', marginBottom:10 }}/>
               {csvError && <div style={{ background:'rgba(186,117,23,0.18)', borderRadius:8, padding:'6px 10px', fontSize:12, color:'#BA7517', marginBottom:10 }}>⚠️ {csvError}</div>}
+              {cartola && (() => {
+                const inc = cartola.movimientos.filter(m=>m.incluir)
+                const tIng = inc.filter(m=>m.tipo==='ingreso').reduce((a,m)=>a+m.monto,0)
+                const tGas = inc.filter(m=>m.tipo==='gasto').reduce((a,m)=>a+m.monto,0)
+                const ult = cartola.saldos[cartola.saldos.length-1]
+                return (
+                  <>
+                    <div style={{ display:'flex', gap:14, flexWrap:'wrap', fontSize:12.5, marginBottom:8 }}>
+                      <span>Período: <strong>{MESES_NOMBRE[parseInt(cartola.mes.slice(5))-1]} {cartola.mes.slice(0,4)}</strong></span>
+                      <span style={{ color:'#1D9E75' }}>Ingresos {fmtCLP(tIng)}</span>
+                      <span style={{ color:'#E24B4A' }}>Gastos {fmtCLP(tGas)}</span>
+                      <span style={{ color:tIng-tGas>=0?'#1D9E75':'#E24B4A' }}>Resultado {fmtCLP(tIng-tGas)}</span>
+                      {ult && <span style={{ color:'#B8912E' }}>Saldo banco {ult.fecha}: {fmtCLP(ult.saldo)}</span>}
+                    </div>
+                    <label style={{ display:'flex', gap:8, alignItems:'center', fontSize:12, color:'#C9C9C9', marginBottom:8, cursor:'pointer' }}>
+                      <input type="checkbox" checked={moverInicio} onChange={e=>cambiarMoverInicio(e.target.checked)} style={{ width:16, height:16, flexShrink:0 }}/>
+                      Sueldos, honorarios y retiros pagados los primeros 5 días del mes siguiente cuentan en este mes
+                    </label>
+                    {cartola.avisos.map((a,k)=><div key={k} style={{ background:'rgba(186,117,23,0.18)', borderRadius:8, padding:'6px 10px', fontSize:12, color:'#D8A24D', marginBottom:6 }}>ℹ️ {a}</div>)}
+                    <div style={{ maxHeight:360, overflow:'auto', border:'1px solid rgba(255,255,255,0.08)', borderRadius:8, marginBottom:10 }}>
+                      <table style={{ width:'100%', borderCollapse:'collapse', fontSize:12 }}>
+                        <thead><tr style={{ background:'#1A1A1A', position:'sticky', top:0 }}>
+                          {['','Fecha','Descripción','Categoría','Monto'].map(h=><th key={h} style={{ textAlign:'left', padding:'7px 8px', color:'#9A9A9A', fontWeight:500 }}>{h}</th>)}
+                        </tr></thead>
+                        <tbody>
+                          {cartola.movimientos.map((m,k)=>{
+                            const cats = m.tipo==='ingreso' ? CATEGORIAS_INGRESO : CATEGORIAS_GASTO
+                            return (
+                              <tr key={k} style={{ borderTop:'1px solid rgba(255,255,255,0.05)', opacity:m.incluir?1:0.45 }}>
+                                <td style={{ padding:'5px 8px' }}><input type="checkbox" checked={m.incluir} onChange={e=>editarFilaCartola(k,{ incluir:e.target.checked })}/></td>
+                                <td style={{ padding:'5px 8px', whiteSpace:'nowrap' as const }}>{m.fecha}{m.nota && <div style={{ fontSize:10, color:'#D8A24D', whiteSpace:'normal' as const }}>{m.nota}</div>}</td>
+                                <td style={{ padding:'5px 8px', color:'#E6E5E0' }}>{m.descripcion}<div style={{ fontSize:10, color:'#767676' }}>{m.referencia}</div></td>
+                                <td style={{ padding:'5px 8px' }}>
+                                  <select value={m.categoria} onChange={e=>editarFilaCartola(k,{ categoria:e.target.value })} style={{ ...inp, padding:'4px 6px', fontSize:12 }}>
+                                    {(cats.includes(m.categoria) ? cats : [m.categoria, ...cats]).map(c=><option key={c}>{c}</option>)}
+                                  </select>
+                                </td>
+                                <td style={{ padding:'5px 8px', textAlign:'right', whiteSpace:'nowrap' as const, color:m.tipo==='ingreso'?'#1D9E75':'#F0EFEA', fontWeight:500 }}>{m.tipo==='ingreso'?'+':'-'}{fmtCLP(m.monto)}</td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    {importResult && <div style={{ background:importResult.startsWith('✅')?'rgba(29,158,117,0.14)':'rgba(226,75,74,0.16)', borderRadius:8, padding:'7px 10px', fontSize:13, color:importResult.startsWith('✅')?'#1D9E75':'#E24B4A', marginBottom:10 }}>{importResult}</div>}
+                    <button onClick={importarCSV} disabled={importando||inc.length===0} style={{ ...btnP, width:'100%', justifyContent:'center', opacity:importando?0.7:1 }}>
+                      {importando?'⏳ Importando...': `✅ Importar ${inc.length} movimientos a ${empresas.find(e=>e.id===fEmpresa)?.nombre_corto||'la empresa'}`}
+                    </button>
+                  </>
+                )
+              })()}
+              {!cartola && !csvPreview.length && importResult && <div style={{ background:importResult.startsWith('✅')?'rgba(29,158,117,0.14)':'rgba(226,75,74,0.16)', borderRadius:8, padding:'7px 10px', fontSize:13, color:importResult.startsWith('✅')?'#1D9E75':'#E24B4A', marginBottom:10 }}>{importResult}</div>}
               {csvPreview.length>0 && (
                 <>
                   <div style={{ fontSize:13, fontWeight:500, marginBottom:8 }}>{csvPreview.length} movimientos listos</div>
