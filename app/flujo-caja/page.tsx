@@ -14,7 +14,8 @@ type Saldo    = { id?: string; empresa_id: string; fecha: string; saldo: number;
 type Fijo     = { id?: string; empresa_id: string; descripcion: string; categoria: string|null; monto: number; dia_mes: number; activo: boolean }
 type Pago     = { empresa_id: string; proveedor: string; fecha_vencimiento: string; saldo: number }
 type Mov      = { empresa_id: string; tipo: string; monto: number; fecha: string; categoria: string }
-type Linea    = { fecha: string; concepto: string; monto: number; tipo: 'pago'|'fijo'|'venta'|'vencido'|'estimado' }
+type Linea    = { fecha: string; concepto: string; monto: number; tipo: 'pago'|'fijo'|'venta'|'vencido'|'estimado'|'deuda' }
+type Deuda    = { id?: string; empresa_id: string; acreedor: string; monto_original: number; saldo: number; fecha_pago: string|null; notas: string|null }
 
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
@@ -64,6 +65,9 @@ export default function FlujoCajaPage() {
   const [empresas, setEmpresas] = useState<Empresa[]>([])
   const [saldos,   setSaldos]   = useState<Saldo[]>([])
   const [fijos,    setFijos]    = useState<Fijo[]>([])
+  const [deudas,   setDeudas]   = useState<Deuda[]>([])
+  const [showDeuda, setShowDeuda] = useState(false)
+  const [dAcr, setDAcr] = useState(''), [dSaldo, setDSaldo] = useState(''), [dFecha, setDFecha] = useState(''), [editDeuda, setEditDeuda] = useState<string|null>(null)
   const [pagos,    setPagos]    = useState<Pago[]>([])
   const [movs,     setMovs]     = useState<Mov[]>([])
   const [cargando, setCargando] = useState(true)
@@ -140,6 +144,10 @@ export default function FlujoCajaPage() {
       setFaltaSQL(!!(eS || eF))
       setSaldos((sd || []) as Saldo[])
       setFijos((fj || []) as Fijo[])
+      let qD = supabase.from('flujo_deudas').select('*').gt('saldo', 0).order('created_at')
+      if (perms.length) qD = qD.in('empresa_id', perms)
+      const { data: dd } = await qD
+      setDeudas((dd || []) as Deuda[])
     } catch (e: any) {
       setError('Error conectando con la base de datos: ' + (e?.message || 'desconocido'))
     } finally { setCargando(false) }
@@ -154,6 +162,8 @@ export default function FlujoCajaPage() {
   const fijosEmp = fijos.filter(f => f.empresa_id === empresa && f.activo)
   const pagosEmp = pagos.filter(p => p.empresa_id === empresa && p.saldo > 0)
   const movsEmp  = movs.filter(m => m.empresa_id === empresa)
+  const deudasEmp = deudas.filter(d => d.empresa_id === empresa && Number(d.saldo) > 0)
+  const deudaSinFecha = deudasEmp.filter(d => !d.fecha_pago).reduce((a,d)=>a+Number(d.saldo),0)
 
   // Venta diaria promedio: últimos 3 meses completos con ingresos (sin contar el mes en curso)
   const mesHoy = hoyStr.slice(0,7)
@@ -219,6 +229,9 @@ export default function FlujoCajaPage() {
       agrup[key].monto += Number(p.saldo)
     })
     lineas.push(...Object.values(agrup), ...fijosEntre(ini, fin))
+    // Deudas con fecha de pago: se descuentan esa semana (si la fecha ya pasó, en la primera semana)
+    deudasEmp.filter(d => d.fecha_pago && (k===0 ? d.fecha_pago <= fin : d.fecha_pago >= ini && d.fecha_pago <= fin))
+      .forEach(d => lineas.push({ fecha: d.fecha_pago! < ini ? ini : d.fecha_pago!, concepto: `Devolución a ${d.acreedor}`, monto: Number(d.saldo), tipo:'deuda' }))
     // Si las facturas conocidas de la semana son menos que lo que normalmente se compra, se agrega la diferencia
     const conocidas = Object.values(agrup).reduce((a,l)=>a+l.monto,0)
     const esperadas = compraDiaria * (diasEntre(ini, fin) + 1)
@@ -231,6 +244,8 @@ export default function FlujoCajaPage() {
     return { k, ini, fin, inicial, entradas, salidas, final: corriendo, lineas, pagosProv: lineas.filter(l=>l.tipo!=='fijo').reduce((a,l)=>a+l.monto,0), fijosT: lineas.filter(l=>l.tipo==='fijo').reduce((a,l)=>a+l.monto,0) }
   })
   const peor = filas.reduce((a,f) => (a === null || f.final < a.final) ? f : a, null as null | typeof filas[number])
+  // ¿Desde qué semana se podría devolver la deuda sin fecha sin bajar del mínimo en ninguna semana siguiente?
+  const semanaParaDeuda = deudaSinFecha > 0 ? filas.find((f, i) => filas.slice(i).every(g => g.final - deudaSinFecha >= (parseFloat(saldoMinimo.replace(/\D/g,''))||0))) : undefined
   const primeraBajoMin = filas.find(f => f.final < minimo)
   const totEntradas = filas.reduce((a,f)=>a+f.entradas,0), totSalidas = filas.reduce((a,f)=>a+f.salidas,0)
 
@@ -363,6 +378,7 @@ export default function FlujoCajaPage() {
               { l:'Saldo estimado hoy', v: base ? fmtM(saldoHoy) : '—', d: base ? (diasDesdeSaldo>1 ? `Banco ${fmtM(base.saldo)} al ${corta(base.fecha)} (hace ${diasDesdeSaldo} días)` : `Saldo del banco al ${corta(base.fecha)}`) : 'Falta el saldo del banco', c:'#B8912E', bg:'rgba(184,145,46,0.16)' },
               { l:`Entradas esperadas (${semanas} sem.)`, v: fmtM(totEntradas), d: `Venta diaria prom. ${fmtCLP(ventaDiaria)}`, c:'#1D9E75', bg:'rgba(29,158,117,0.16)' },
               { l:`Salidas programadas (${semanas} sem.)`, v: fmtM(totSalidas), d: `${pagosEmp.length} facturas · ${fijosEmp.length} gastos fijos`, c:'#E24B4A', bg:'rgba(226,75,74,0.16)' },
+              ...(deudasEmp.length ? [{ l:'Deudas por devolver', v: fmtM(deudasEmp.reduce((a,d)=>a+Number(d.saldo),0)), d: deudaSinFecha ? `${fmtM(deudaSinFecha)} sin fecha de pago` : 'con fecha programada', c:'#5CA6E8', bg:'rgba(55,138,221,0.14)' }] : []),
               { l:'Punto más bajo', v: peor ? fmtM(peor.final) : '—', d: peor ? `Semana del ${corta(peor.ini)}` : '', c: peor && peor.final < minimo ? '#E24B4A' : '#1D9E75', bg: peor && peor.final < minimo ? 'rgba(226,75,74,0.16)' : 'rgba(29,158,117,0.16)' },
             ].map(t => (
               <div key={t.l} style={{ background:t.bg, borderRadius:12, padding:'14px 16px' }}>
@@ -379,6 +395,13 @@ export default function FlujoCajaPage() {
               {primeraBajoMin
                 ? <>⚠️ La semana del <strong>{corta(primeraBajoMin.ini)}</strong> el saldo bajaría a <strong>{fmtCLP(primeraBajoMin.final)}</strong>, bajo tu mínimo de {fmtCLP(minimo)}. Revisa qué pagos se pueden mover o negociar en esa semana.</>
                 : <>✅ Con lo programado, el saldo se mantiene sobre tu mínimo de {fmtCLP(minimo)} las próximas {semanas} semanas.</>}
+            </div>
+          )}
+          {base && deudaSinFecha > 0 && (
+            <div style={{ borderRadius:10, padding:'12px 16px', fontSize:13.5, marginBottom:16, background:'rgba(55,138,221,0.10)', color:'#8CC0F0', border:'1px solid rgba(55,138,221,0.3)' }}>
+              🤝 Hay <strong>{fmtCLP(deudaSinFecha)}</strong> por devolver sin fecha ({deudasEmp.filter(d=>!d.fecha_pago).map(d=>d.acreedor).join(', ')}). {semanaParaDeuda
+                ? <>Según la proyección, se podría devolver desde la <strong>semana del {corta(semanaParaDeuda.ini)}</strong> sin bajar de tu mínimo en las semanas siguientes.</>
+                : <>Con la proyección actual no alcanza a devolverse en las próximas {semanas} semanas sin bajar de tu mínimo.</>}
             </div>
           )}
 
@@ -445,7 +468,7 @@ export default function FlujoCajaPage() {
               <table style={{ width:'100%', borderCollapse:'collapse', fontSize:13, minWidth:640 }}>
                 <thead>
                   <tr style={{ background:'#1A1A1A' }}>
-                    {['Semana','Saldo inicial','Entra (ventas)','Proveedores','Gastos fijos','Saldo final'].map(h=>(
+                    {['Semana','Saldo inicial','Entra (ventas)','Proveedores y otros','Gastos fijos','Saldo final'].map(h=>(
                       <th key={h} style={{ textAlign: h==='Semana' ? 'left' : 'right', padding:'9px 14px', fontWeight:500, color:'#9A9A9A', fontSize:12 }}>{h}</th>
                     ))}
                   </tr>
@@ -468,7 +491,7 @@ export default function FlujoCajaPage() {
                             {f.lineas.length===0 ? <div style={{ fontSize:12, color:'#767676', padding:'6px 0' }}>Sin pagos programados esta semana.</div> : f.lineas.map((l,i)=>(
                               <div key={i} style={{ display:'flex', gap:10, alignItems:'center', fontSize:12.5, padding:'5px 0', borderBottom:'1px solid rgba(255,255,255,0.04)' }}>
                                 <span style={{ width:48, color:'#9A9A9A' }}>{corta(l.fecha)}</span>
-                                <span style={{ fontSize:10.5, padding:'1px 7px', borderRadius:999, background: l.tipo==='vencido'?'rgba(226,75,74,0.18)':l.tipo==='pago'?'rgba(186,117,23,0.18)':l.tipo==='estimado'?'rgba(55,138,221,0.16)':'rgba(255,255,255,0.08)', color: l.tipo==='vencido'?'#E24B4A':l.tipo==='pago'?'#D8A24D':l.tipo==='estimado'?'#5CA6E8':'#C9C9C9' }}>{l.tipo==='vencido'?'Vencido':l.tipo==='pago'?'Proveedor':l.tipo==='estimado'?'Estimado':'Fijo'}</span>
+                                <span style={{ fontSize:10.5, padding:'1px 7px', borderRadius:999, background: l.tipo==='vencido'?'rgba(226,75,74,0.18)':l.tipo==='pago'?'rgba(186,117,23,0.18)':l.tipo==='estimado'?'rgba(55,138,221,0.16)':l.tipo==='deuda'?'rgba(140,110,220,0.18)':'rgba(255,255,255,0.08)', color: l.tipo==='vencido'?'#E24B4A':l.tipo==='pago'?'#D8A24D':l.tipo==='estimado'?'#5CA6E8':l.tipo==='deuda'?'#B39DF0':'#C9C9C9' }}>{l.tipo==='vencido'?'Vencido':l.tipo==='pago'?'Proveedor':l.tipo==='estimado'?'Estimado':l.tipo==='deuda'?'Deuda':'Fijo'}</span>
                                 <span style={{ flex:1, color:'#E6E5E0' }}>{l.concepto}</span>
                                 <span style={{ color:'#F0EFEA', fontWeight:500 }}>-{fmtCLP(l.monto)}</span>
                               </div>
@@ -482,6 +505,45 @@ export default function FlujoCajaPage() {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Deudas / préstamos recibidos */}
+          <div style={{ ...card, marginBottom:16 }}>
+            <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap', marginBottom:12 }}>
+              <div>
+                <div style={titulo}>Préstamos recibidos por devolver</div>
+                <div style={{ fontSize:11.5, color:'#767676', marginTop:3 }}>Si les pones fecha de pago, se descuentan del flujo esa semana. Sin fecha, solo se muestran como pendientes.</div>
+              </div>
+              <button onClick={()=>{ setShowDeuda(!showDeuda); setDAcr(''); setDSaldo(''); setDFecha(''); setEditDeuda(null) }} style={{ ...btnSec, width:'auto' }}>{showDeuda ? 'Cerrar' : '+ Agregar préstamo'}</button>
+            </div>
+            {showDeuda && (
+              <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 1fr auto', gap:8, alignItems:'end', marginBottom:12 }}>
+                <div><label style={lbl}>Quién prestó</label><input value={dAcr} onChange={e=>setDAcr(e.target.value)} placeholder="Ej: Nexo Salud" style={inp}/></div>
+                <div><label style={lbl}>Falta devolver</label><input value={dSaldo} onChange={e=>setDSaldo(e.target.value)} placeholder="1544265" style={inp} inputMode="numeric"/></div>
+                <div><label style={lbl}>Fecha de pago (opcional)</label><input type="date" value={dFecha} onChange={e=>setDFecha(e.target.value)} style={inp}/></div>
+                <button disabled={guardando || !dAcr || !dSaldo} onClick={async()=>{
+                  const saldoN = Number(dSaldo.replace(/\D/g,''))
+                  setGuardando(true)
+                  try {
+                    const datos = { empresa_id: empresa, acreedor: dAcr, saldo: saldoN, fecha_pago: dFecha || null }
+                    const { error } = editDeuda ? await supabase.from('flujo_deudas').update(datos).eq('id', editDeuda) : await supabase.from('flujo_deudas').insert({ ...datos, monto_original: saldoN })
+                    if (error) throw error
+                    setShowDeuda(false); await cargarDatos(empresasPermitidas)
+                  } catch (e: any) { alertaError(e) } finally { setGuardando(false) }
+                }} style={{ ...btnP, opacity: !dAcr||!dSaldo ? 0.5 : 1 }}>{editDeuda ? 'Guardar' : 'Agregar'}</button>
+              </div>
+            )}
+            {deudasEmp.length===0 ? (
+              <div style={{ fontSize:12.5, color:'#767676', padding:'6px 0' }}>No hay préstamos pendientes.</div>
+            ) : deudasEmp.map(d=>(
+              <div key={d.id} style={{ display:'flex', alignItems:'center', gap:10, padding:'8px 0', borderTop:'1px solid rgba(255,255,255,0.05)', fontSize:13, flexWrap:'wrap' }}>
+                <span style={{ flex:1, color:'#F0EFEA', minWidth:160 }}>{d.acreedor}{d.notas && <div style={{ color:'#767676', fontSize:11.5 }}>{d.notas}</div>}</span>
+                <span style={{ color:'#9A9A9A', fontSize:12 }}>{d.fecha_pago ? `pago el ${corta(d.fecha_pago)}` : 'sin fecha'}</span>
+                <span style={{ fontWeight:600, color:'#F0EFEA' }}>{fmtCLP(Number(d.saldo))}</span>
+                <button onClick={()=>{ setEditDeuda(d.id!); setDAcr(d.acreedor); setDSaldo(String(d.saldo)); setDFecha(d.fecha_pago||''); setShowDeuda(true) }} style={iconBtn} title="Editar">✏️</button>
+                <button onClick={async()=>{ if (!confirm('¿Marcar este préstamo como devuelto?')) return; await supabase.from('flujo_deudas').update({ saldo: 0 }).eq('id', d.id); await cargarDatos(empresasPermitidas) }} style={iconBtn} title="Marcar como devuelto">✔️</button>
+              </div>
+            ))}
           </div>
 
           {/* Gastos fijos */}
