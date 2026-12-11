@@ -21,3 +21,7 @@ CREATE POLICY "auth_all_flujo_deudas" ON flujo_deudas
   FOR ALL USING (auth.role() = 'authenticated') WITH CHECK (auth.role() = 'authenticated');
 
 NOTIFY pgrst, 'reload schema';
+
+-- Tipo de préstamo: por_pagar (la empresa debe) o por_cobrar (le deben a la empresa)
+ALTER TABLE flujo_deudas ADD COLUMN IF NOT EXISTS tipo TEXT DEFAULT 'por_pagar';
+NOTIFY pgrst, 'reload schema';

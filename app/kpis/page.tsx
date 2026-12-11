@@ -132,7 +132,7 @@ export default function KpisPage() {
     const key = m.fecha.slice(0,7)
     if (!porMes[key]) porMes[key] = {ing:0,gas:0}
     if (m.tipo==='ingreso') porMes[key].ing += m.monto
-    else porMes[key].gas += m.monto
+    else if (m.tipo==='gasto') porMes[key].gas += m.monto
   })
   const mesesData = Object.entries(porMes).sort((a,b)=>a[0].localeCompare(b[0]))
   const maxBar    = Math.max(...mesesData.map(([,v])=>Math.max(v.ing,v.gas)),1)

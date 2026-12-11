@@ -14,8 +14,8 @@ type Saldo    = { id?: string; empresa_id: string; fecha: string; saldo: number;
 type Fijo     = { id?: string; empresa_id: string; descripcion: string; categoria: string|null; monto: number; dia_mes: number; activo: boolean }
 type Pago     = { empresa_id: string; proveedor: string; fecha_vencimiento: string; saldo: number }
 type Mov      = { empresa_id: string; tipo: string; monto: number; fecha: string; categoria: string }
-type Linea    = { fecha: string; concepto: string; monto: number; tipo: 'pago'|'fijo'|'venta'|'vencido'|'estimado'|'deuda' }
-type Deuda    = { id?: string; empresa_id: string; acreedor: string; monto_original: number; saldo: number; fecha_pago: string|null; notas: string|null }
+type Linea    = { fecha: string; concepto: string; monto: number; tipo: 'pago'|'fijo'|'venta'|'vencido'|'estimado'|'deuda'|'cobro' }
+type Deuda    = { id?: string; empresa_id: string; acreedor: string; monto_original: number; saldo: number; fecha_pago: string|null; notas: string|null; tipo?: string|null }
 
 const NAV = [
   { href:'/',             label:'Dashboard',    icon:'▦'  },
@@ -68,6 +68,7 @@ export default function FlujoCajaPage() {
   const [deudas,   setDeudas]   = useState<Deuda[]>([])
   const [showDeuda, setShowDeuda] = useState(false)
   const [dAcr, setDAcr] = useState(''), [dSaldo, setDSaldo] = useState(''), [dFecha, setDFecha] = useState(''), [editDeuda, setEditDeuda] = useState<string|null>(null)
+  const [dTipo, setDTipo] = useState<'por_pagar'|'por_cobrar'>('por_cobrar')
   const [pagos,    setPagos]    = useState<Pago[]>([])
   const [movs,     setMovs]     = useState<Mov[]>([])
   const [cargando, setCargando] = useState(true)
@@ -162,7 +163,10 @@ export default function FlujoCajaPage() {
   const fijosEmp = fijos.filter(f => f.empresa_id === empresa && f.activo)
   const pagosEmp = pagos.filter(p => p.empresa_id === empresa && p.saldo > 0)
   const movsEmp  = movs.filter(m => m.empresa_id === empresa)
-  const deudasEmp = deudas.filter(d => d.empresa_id === empresa && Number(d.saldo) > 0)
+  const prestamosEmp = deudas.filter(d => d.empresa_id === empresa && Number(d.saldo) > 0)
+  const deudasEmp = prestamosEmp.filter(d => d.tipo !== 'por_cobrar')
+  const cobrosEmp = prestamosEmp.filter(d => d.tipo === 'por_cobrar')
+  const porCobrarSinFecha = cobrosEmp.filter(d => !d.fecha_pago).reduce((a,d)=>a+Number(d.saldo),0)
   const deudaSinFecha = deudasEmp.filter(d => !d.fecha_pago).reduce((a,d)=>a+Number(d.saldo),0)
 
   // Venta diaria promedio: últimos 3 meses completos con ingresos (sin contar el mes en curso)
@@ -232,12 +236,14 @@ export default function FlujoCajaPage() {
     // Deudas con fecha de pago: se descuentan esa semana (si la fecha ya pasó, en la primera semana)
     deudasEmp.filter(d => d.fecha_pago && (k===0 ? d.fecha_pago <= fin : d.fecha_pago >= ini && d.fecha_pago <= fin))
       .forEach(d => lineas.push({ fecha: d.fecha_pago! < ini ? ini : d.fecha_pago!, concepto: `Devolución a ${d.acreedor}`, monto: Number(d.saldo), tipo:'deuda' }))
+    // Préstamos por cobrar con fecha: entran esa semana
+    const cobros = cobrosEmp.filter(d => d.fecha_pago && (k===0 ? d.fecha_pago <= fin : d.fecha_pago >= ini && d.fecha_pago <= fin)).reduce((a,d)=>a+Number(d.saldo),0)
     // Si las facturas conocidas de la semana son menos que lo que normalmente se compra, se agrega la diferencia
     const conocidas = Object.values(agrup).reduce((a,l)=>a+l.monto,0)
     const esperadas = compraDiaria * (diasEntre(ini, fin) + 1)
     if (estimarCompras && esperadas - conocidas > 1000) lineas.push({ fecha: fin, concepto: 'Compras a proveedores estimadas (aún sin factura)', monto: esperadas - conocidas, tipo:'estimado' })
     lineas.sort((a,b) => a.fecha.localeCompare(b.fecha) || b.monto - a.monto)
-    const entradas = ventaDiaria * dias
+    const entradas = ventaDiaria * dias + cobros
     const salidas = lineas.reduce((a,l)=>a+l.monto,0)
     const inicial = corriendo
     corriendo = corriendo + entradas - salidas
@@ -378,6 +384,7 @@ export default function FlujoCajaPage() {
               { l:'Saldo estimado hoy', v: base ? fmtM(saldoHoy) : '—', d: base ? (diasDesdeSaldo>1 ? `Banco ${fmtM(base.saldo)} al ${corta(base.fecha)} (hace ${diasDesdeSaldo} días)` : `Saldo del banco al ${corta(base.fecha)}`) : 'Falta el saldo del banco', c:'#B8912E', bg:'rgba(184,145,46,0.16)' },
               { l:`Entradas esperadas (${semanas} sem.)`, v: fmtM(totEntradas), d: `Venta diaria prom. ${fmtCLP(ventaDiaria)}`, c:'#1D9E75', bg:'rgba(29,158,117,0.16)' },
               { l:`Salidas programadas (${semanas} sem.)`, v: fmtM(totSalidas), d: `${pagosEmp.length} facturas · ${fijosEmp.length} gastos fijos`, c:'#E24B4A', bg:'rgba(226,75,74,0.16)' },
+              ...(cobrosEmp.length ? [{ l:'Préstamos por cobrar', v: fmtM(cobrosEmp.reduce((a,d)=>a+Number(d.saldo),0)), d: `${cobrosEmp.map(d=>d.acreedor).join(', ')}${porCobrarSinFecha ? ' · sin fecha' : ''}`, c:'#5CA6E8', bg:'rgba(55,138,221,0.14)' }] : []),
               ...(deudasEmp.length ? [{ l:'Deudas por devolver', v: fmtM(deudasEmp.reduce((a,d)=>a+Number(d.saldo),0)), d: deudaSinFecha ? `${fmtM(deudaSinFecha)} sin fecha de pago` : 'con fecha programada', c:'#5CA6E8', bg:'rgba(55,138,221,0.14)' }] : []),
               { l:'Punto más bajo', v: peor ? fmtM(peor.final) : '—', d: peor ? `Semana del ${corta(peor.ini)}` : '', c: peor && peor.final < minimo ? '#E24B4A' : '#1D9E75', bg: peor && peor.final < minimo ? 'rgba(226,75,74,0.16)' : 'rgba(29,158,117,0.16)' },
             ].map(t => (
@@ -395,6 +402,11 @@ export default function FlujoCajaPage() {
               {primeraBajoMin
                 ? <>⚠️ La semana del <strong>{corta(primeraBajoMin.ini)}</strong> el saldo bajaría a <strong>{fmtCLP(primeraBajoMin.final)}</strong>, bajo tu mínimo de {fmtCLP(minimo)}. Revisa qué pagos se pueden mover o negociar en esa semana.</>
                 : <>✅ Con lo programado, el saldo se mantiene sobre tu mínimo de {fmtCLP(minimo)} las próximas {semanas} semanas.</>}
+            </div>
+          )}
+          {base && porCobrarSinFecha > 0 && (
+            <div style={{ borderRadius:10, padding:'12px 16px', fontSize:13.5, marginBottom:16, background:'rgba(55,138,221,0.10)', color:'#8CC0F0', border:'1px solid rgba(55,138,221,0.3)' }}>
+              💰 Te deben <strong>{fmtCLP(porCobrarSinFecha)}</strong> sin fecha de pago ({cobrosEmp.filter(d=>!d.fecha_pago).map(d=>d.acreedor).join(', ')}). No se suman al flujo hasta que les pongas fecha; si las cobras, el saldo de cada semana subiría en ese monto.
             </div>
           )}
           {base && deudaSinFecha > 0 && (
@@ -511,21 +523,24 @@ export default function FlujoCajaPage() {
           <div style={{ ...card, marginBottom:16 }}>
             <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:8, flexWrap:'wrap', marginBottom:12 }}>
               <div>
-                <div style={titulo}>Préstamos recibidos por devolver</div>
-                <div style={{ fontSize:11.5, color:'#767676', marginTop:3 }}>Si les pones fecha de pago, se descuentan del flujo esa semana. Sin fecha, solo se muestran como pendientes.</div>
+                <div style={titulo}>Préstamos con otras empresas</div>
+                <div style={{ fontSize:11.5, color:'#767676', marginTop:3 }}>Lo que te deben (por cobrar) o lo que debes (por pagar). Con fecha, entran o salen del flujo esa semana; sin fecha, solo se muestran como pendientes.</div>
               </div>
-              <button onClick={()=>{ setShowDeuda(!showDeuda); setDAcr(''); setDSaldo(''); setDFecha(''); setEditDeuda(null) }} style={{ ...btnSec, width:'auto' }}>{showDeuda ? 'Cerrar' : '+ Agregar préstamo'}</button>
+              <button onClick={()=>{ setShowDeuda(!showDeuda); setDAcr(''); setDSaldo(''); setDFecha(''); setDTipo('por_cobrar'); setEditDeuda(null) }} style={{ ...btnSec, width:'auto' }}>{showDeuda ? 'Cerrar' : '+ Agregar préstamo'}</button>
             </div>
             {showDeuda && (
-              <div style={{ display:'grid', gridTemplateColumns:'2fr 1fr 1fr auto', gap:8, alignItems:'end', marginBottom:12 }}>
-                <div><label style={lbl}>Quién prestó</label><input value={dAcr} onChange={e=>setDAcr(e.target.value)} placeholder="Ej: Nexo Salud" style={inp}/></div>
-                <div><label style={lbl}>Falta devolver</label><input value={dSaldo} onChange={e=>setDSaldo(e.target.value)} placeholder="1544265" style={inp} inputMode="numeric"/></div>
+              <div style={{ display:'grid', gridTemplateColumns:'1.2fr 2fr 1fr 1fr auto', gap:8, alignItems:'end', marginBottom:12 }}>
+                <div><label style={lbl}>Tipo</label>
+                  <select value={dTipo} onChange={e=>setDTipo(e.target.value as any)} style={inp}><option value="por_cobrar">Me deben (por cobrar)</option><option value="por_pagar">Debo (por pagar)</option></select>
+                </div>
+                <div><label style={lbl}>Empresa o persona</label><input value={dAcr} onChange={e=>setDAcr(e.target.value)} placeholder="Ej: Nexo Salud" style={inp}/></div>
+                <div><label style={lbl}>Monto pendiente</label><input value={dSaldo} onChange={e=>setDSaldo(e.target.value)} placeholder="1544265" style={inp} inputMode="numeric"/></div>
                 <div><label style={lbl}>Fecha de pago (opcional)</label><input type="date" value={dFecha} onChange={e=>setDFecha(e.target.value)} style={inp}/></div>
                 <button disabled={guardando || !dAcr || !dSaldo} onClick={async()=>{
                   const saldoN = Number(dSaldo.replace(/\D/g,''))
                   setGuardando(true)
                   try {
-                    const datos = { empresa_id: empresa, acreedor: dAcr, saldo: saldoN, fecha_pago: dFecha || null }
+                    const datos = { empresa_id: empresa, acreedor: dAcr, saldo: saldoN, fecha_pago: dFecha || null, tipo: dTipo }
                     const { error } = editDeuda ? await supabase.from('flujo_deudas').update(datos).eq('id', editDeuda) : await supabase.from('flujo_deudas').insert({ ...datos, monto_original: saldoN })
                     if (error) throw error
                     setShowDeuda(false); await cargarDatos(empresasPermitidas)
@@ -533,15 +548,16 @@ export default function FlujoCajaPage() {
                 }} style={{ ...btnP, opacity: !dAcr||!dSaldo ? 0.5 : 1 }}>{editDeuda ? 'Guardar' : 'Agregar'}</button>
               </div>
             )}
-            {deudasEmp.length===0 ? (
+            {prestamosEmp.length===0 ? (
               <div style={{ fontSize:12.5, color:'#767676', padding:'6px 0' }}>No hay préstamos pendientes.</div>
-            ) : deudasEmp.map(d=>(
+            ) : prestamosEmp.map(d=>(
               <div key={d.id} style={{ display:'flex', alignItems:'center', gap:10, padding:'8px 0', borderTop:'1px solid rgba(255,255,255,0.05)', fontSize:13, flexWrap:'wrap' }}>
+                <span style={{ fontSize:10.5, padding:'1px 7px', borderRadius:999, background: d.tipo==='por_cobrar' ? 'rgba(29,158,117,0.16)' : 'rgba(226,75,74,0.16)', color: d.tipo==='por_cobrar' ? '#1D9E75' : '#E24B4A' }}>{d.tipo==='por_cobrar' ? 'Me deben' : 'Debo'}</span>
                 <span style={{ flex:1, color:'#F0EFEA', minWidth:160 }}>{d.acreedor}{d.notas && <div style={{ color:'#767676', fontSize:11.5 }}>{d.notas}</div>}</span>
-                <span style={{ color:'#9A9A9A', fontSize:12 }}>{d.fecha_pago ? `pago el ${corta(d.fecha_pago)}` : 'sin fecha'}</span>
+                <span style={{ color:'#9A9A9A', fontSize:12 }}>{d.fecha_pago ? `${d.tipo==='por_cobrar' ? 'cobro' : 'pago'} el ${corta(d.fecha_pago)}` : 'sin fecha'}</span>
                 <span style={{ fontWeight:600, color:'#F0EFEA' }}>{fmtCLP(Number(d.saldo))}</span>
-                <button onClick={()=>{ setEditDeuda(d.id!); setDAcr(d.acreedor); setDSaldo(String(d.saldo)); setDFecha(d.fecha_pago||''); setShowDeuda(true) }} style={iconBtn} title="Editar">✏️</button>
-                <button onClick={async()=>{ if (!confirm('¿Marcar este préstamo como devuelto?')) return; await supabase.from('flujo_deudas').update({ saldo: 0 }).eq('id', d.id); await cargarDatos(empresasPermitidas) }} style={iconBtn} title="Marcar como devuelto">✔️</button>
+                <button onClick={()=>{ setEditDeuda(d.id!); setDAcr(d.acreedor); setDSaldo(String(d.saldo)); setDFecha(d.fecha_pago||''); setDTipo(d.tipo==='por_cobrar'?'por_cobrar':'por_pagar'); setShowDeuda(true) }} style={iconBtn} title="Editar">✏️</button>
+                <button onClick={async()=>{ if (!confirm(d.tipo==='por_cobrar' ? '¿Marcar este préstamo como cobrado?' : '¿Marcar este préstamo como devuelto?')) return; await supabase.from('flujo_deudas').update({ saldo: 0 }).eq('id', d.id); await cargarDatos(empresasPermitidas) }} style={iconBtn} title={d.tipo==='por_cobrar' ? 'Marcar como cobrado' : 'Marcar como devuelto'}>✔️</button>
               </div>
             ))}
           </div>

@@ -159,7 +159,7 @@ Responde en español, conciso y práctico. Máximo 3-4 párrafos.`
       const key = m.fecha.slice(0,7)
       if (!porMes[key]) porMes[key] = {ing:0,gas:0}
       if (m.tipo==='ingreso') porMes[key].ing += m.monto
-      else porMes[key].gas += m.monto
+      else if (m.tipo==='gasto') porMes[key].gas += m.monto
     })
     const mesesArr = Object.entries(porMes).sort((a,b)=>a[0].localeCompare(b[0]))
     mesesArr.forEach(([key,v],i) => {
