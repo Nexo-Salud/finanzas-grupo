@@ -23,7 +23,7 @@ type Categoria = {
 type Empresa = { id: string; nombre_corto: string; color: string }
 type Movimiento = { empresa_id: string; tipo: string; categoria: string; monto: number; fecha: string }
 
-const CATEGORIAS_INGRESO = ['Ventas contado','Ventas crédito','Ventas débito','Transferencias recibidas','Otros ingresos']
+const CATEGORIAS_INGRESO = ['Ventas contado','Ventas tarjeta (TUU)','Ventas crédito','Ventas débito','Transferencias recibidas','Otros ingresos']
 const CATEGORIAS_GASTO   = ['Proveedores','Remuneraciones','Leyes sociales','Arriendos pagados','Impuestos','Tarjeta de crédito','Préstamos','Boletas de honorarios','Asesoría contable','Mantención','Comisión TUU','Controlfarma software','Seguridad','Agua Antofagasta','Servicios básicos','Gastos generales']
 const MESES = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic']
 

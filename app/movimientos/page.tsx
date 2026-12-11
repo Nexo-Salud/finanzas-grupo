@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { createClient } from '@supabase/supabase-js'
 import { useRouter } from 'next/navigation'
 import * as XLSX from 'xlsx'
-import { esCartolaBanco, leerCartola, type MovCartola, type ResultadoCartola } from '@/lib/cartola'
+import { esCartolaBanco, leerCartola, type MovCartola, type ResultadoCartola, type Regla } from '@/lib/cartola'
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
@@ -18,7 +18,7 @@ type Movimiento = {
 }
 type Empresa = { id: string; nombre_corto: string; color: string }
 
-const CATEGORIAS_INGRESO = ['Ventas contado','Ventas crédito','Ventas débito','Transferencias recibidas','Otros ingresos']
+const CATEGORIAS_INGRESO = ['Ventas contado','Ventas tarjeta (TUU)','Ventas crédito','Ventas débito','Transferencias recibidas','Otros ingresos']
 const CATEGORIAS_GASTO   = ['Proveedores','Remuneraciones','Leyes sociales','Arriendos pagados','Impuestos','Tarjeta de crédito','Préstamos','Boletas de honorarios','Asesoría contable','Mantención','Comisión TUU','Controlfarma software','Seguridad','Agua Antofagasta','Servicios básicos','Retiro socio','Gastos generales']
 const MESES_NOMBRE = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
 
@@ -286,7 +286,7 @@ export default function MovimientosPage() {
           const matriz: any[][] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:true })
           if (!esCartolaBanco(matriz)) { setCsvError('Este Excel no parece la cartola del banco (no tiene las columnas MONTO, DESCRIPCIÓN MOVIMIENTO y CARGO/ABONO).'); return }
           setCartolaMatriz(matriz)
-          setCartola(leerCartola(matriz, { moverPagosInicioMes: moverInicio }))
+          procesarCartola(matriz, moverInicio, fEmpresa)
         } catch (err: any) { setCsvError('No se pudo leer la cartola: ' + (err?.message || 'formato no reconocido')) }
       }
       reader.readAsArrayBuffer(file)
@@ -295,13 +295,43 @@ export default function MovimientosPage() {
       reader.readAsText(file)
     }
   }
+  // Lee la cartola aplicando las categorías aprendidas y marca lo que ya está cargado
+  async function procesarCartola(matriz: any[][], mover: boolean, empId: string) {
+    try {
+      let reglas: Regla[] = []
+      const { data: rg, error: eR } = await supabase.from('reglas_categoria').select('patron,tipo,categoria').eq('empresa_id', empId)
+      if (!eR && rg) reglas = rg as Regla[]
+      const r = leerCartola(matriz, { moverPagosInicioMes: mover, reglas })
+      const fechas = r.movimientos.map(m=>m.fecha).sort()
+      const { data: ex } = await supabase.from('movimientos').select('referencia,fecha,tipo,descripcion').eq('empresa_id', empId)
+        .gte('fecha', fechas[0]).lte('fecha', fechas[fechas.length-1]).limit(5000)
+      const refs = new Set((ex||[]).filter((m:any)=>m.referencia).map((m:any)=>m.referencia))
+      const mesesResumen = new Set((ex||[]).filter((m:any)=>m.tipo==='ingreso' && String(m.descripcion||'').startsWith('Resumen ingresos')).map((m:any)=>String(m.fecha).slice(0,7)))
+      let nDup = 0, nRes = 0
+      r.movimientos.forEach(m => {
+        if (m.referencia && refs.has(m.referencia)) { m.incluir = false; m.nota = 'ya estaba cargado'; nDup++ }
+        else if (m.tipo==='ingreso' && m.referencia.startsWith('MOV-') && mesesResumen.has(m.fecha.slice(0,7))) { m.incluir = false; m.nota = 'ese mes ya tiene el resumen de ventas cargado'; nRes++ }
+      })
+      if (nRes) r.avisos.unshift(`${nRes} abono(s) son de meses que ya tienen el resumen de ventas cargado a mano; quedaron desmarcados para no contar las ventas dos veces.`)
+      if (nDup) r.avisos.unshift(`${nDup} movimiento(s) ya estaban cargados y quedaron desmarcados.`)
+      if (!eR && reglas.length) r.avisos.push(`Se aplicaron ${reglas.length} categorías aprendidas de importaciones anteriores.`)
+      setCartola(r)
+    } catch (err: any) { setCsvError('No se pudo leer la cartola: ' + (err?.message || 'formato no reconocido')) }
+  }
   function cambiarMoverInicio(v: boolean) {
     setMoverInicio(v)
-    if (cartolaMatriz) setCartola(leerCartola(cartolaMatriz, { moverPagosInicioMes: v }))
+    if (cartolaMatriz) procesarCartola(cartolaMatriz, v, fEmpresa)
   }
+  useEffect(() => { if (cartolaMatriz) procesarCartola(cartolaMatriz, moverInicio, fEmpresa) }, [fEmpresa])
   function editarFilaCartola(i: number, cambios: Partial<MovCartola>) {
     if (!cartola) return
-    setCartola({ ...cartola, movimientos: cartola.movimientos.map((m,k) => k===i ? { ...m, ...cambios } : m) })
+    const base = cartola.movimientos[i]
+    setCartola({ ...cartola, movimientos: cartola.movimientos.map((m,k) => {
+      if (k===i) return { ...m, ...cambios }
+      // Al cambiar la categoría de una contraparte, se aplica también a sus otros movimientos no tocados
+      if (cambios.categoria && base.patron && m.patron===base.patron && m.tipo===base.tipo && m.categoria===m.categoriaSugerida) return { ...m, categoria: cambios.categoria }
+      return m
+    }) })
   }
   // Quita filas que ya están en la base (misma referencia, o mismo tipo+fecha+monto+categoría)
   async function filtrarDuplicados(filas: any[]) {
@@ -330,10 +360,21 @@ export default function MovimientosPage() {
         if (error) throw error
       }
       let extra = ''
+      if (desdeCartola) {
+        // Aprender: lo que corregiste se usará la próxima vez para esa misma contraparte
+        const aprendidas: Record<string, any> = {}
+        cartola!.movimientos.filter(m => m.incluir && m.patron && !m.traspaso && m.categoria !== m.categoriaSugerida)
+          .forEach(m => { aprendidas[m.tipo+'|'+m.patron] = { empresa_id:fEmpresa, patron:m.patron, tipo:m.tipo, categoria:m.categoria } })
+        const lista = Object.values(aprendidas)
+        if (lista.length) {
+          const { error: eA } = await supabase.from('reglas_categoria').upsert(lista, { onConflict:'empresa_id,patron,tipo' })
+          if (!eA) extra += ` · ${lista.length} categoría(s) aprendida(s) para la próxima vez`
+        }
+      }
       if (desdeCartola && cartola!.saldos.length) {
         const { error: eS } = await supabase.from('saldos_banco').upsert(cartola!.saldos.map(x=>({ empresa_id:fEmpresa, fecha:x.fecha, saldo:x.saldo, fuente:'cartola' })), { onConflict:'empresa_id,fecha' })
         const ult = cartola!.saldos[cartola!.saldos.length-1]
-        extra = eS ? ' · ⚠️ No se guardó el saldo del banco (falta ejecutar el SQL del flujo de caja)' : ` · saldo del banco al ${ult.fecha}: ${fmtCLP(ult.saldo)}`
+        extra += eS ? ' · ⚠️ No se guardó el saldo del banco (falta ejecutar el SQL del flujo de caja)' : ` · saldo del banco al ${ult.fecha}: ${fmtCLP(ult.saldo)}`
       }
       setImportResult(`✅ ${nuevas.length} movimientos importados${repetidas?` · ${repetidas} ya estaban cargados y se omitieron`:''}${extra}`)
       setCsvPreview([]); setCartola(null); setCartolaMatriz(null); if (fileRef.current) fileRef.current.value=''
